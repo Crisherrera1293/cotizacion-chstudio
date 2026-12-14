@@ -9,6 +9,7 @@ const TERMINOS = [
 ];
 
 const STORAGE_KEY = "chstudio-cotizacion-v1";
+const HISTORY_KEY = "chstudio-historial-v1";
 
 const defaults = () => ({
   cliente: "",
@@ -25,6 +26,9 @@ const defaults = () => ({
   cobertura: "",
   valorEtiqueta: "Valor total del paquete",
   valor: "",
+  mostrarTotal: false,
+  descuentoTipo: "porcentaje",
+  descuento: "",
   direccion: "cra 1b #73-13",
   extras: [],
   entregables: [""],
@@ -32,7 +36,10 @@ const defaults = () => ({
   responsabilidades: [],
   terminos: TERMINOS.slice(),
   correos: ["cristherreraph@gmail.com", "chstudiocali@gmail.com"],
-  telefonos: ["3102128890"]
+  telefonos: ["3102128890"],
+  servicios: [],
+  clienteId: "",
+  estado: "Borrador"
 });
 
 const example = () => ({
@@ -50,6 +57,9 @@ const example = () => ({
   cobertura: "",
   valorEtiqueta: "Valor total de las fotos",
   valor: "$260.000",
+  mostrarTotal: true,
+  descuentoTipo: "porcentaje",
+  descuento: "",
   direccion: "cra 1b #73-13",
   extras: [],
   entregables: [
@@ -64,7 +74,9 @@ const example = () => ({
   responsabilidades: [],
   terminos: TERMINOS.slice(),
   correos: ["cristherreraph@gmail.com"],
-  telefonos: ["3104137376", "3102128890"]
+  telefonos: ["3104137376", "3102128890"],
+  clienteId: "",
+  estado: "Borrador"
 });
 
 function esc(value) {
@@ -150,15 +162,26 @@ function readForm() {
   data.terminos = [...document.querySelectorAll("#terminos input")].map((input) => input.value.trim());
   data.correos = [...document.querySelectorAll("#correos input")].map((input) => input.value.trim());
   data.telefonos = [...document.querySelectorAll("#telefonos input")].map((input) => input.value.trim());
+  data.servicios = [...document.querySelectorAll("#servicios .service-row")].map((row) => ({
+    nombre: row.querySelector("[data-service-name]").value.trim(),
+    detalle: row.querySelector("[data-service-detail]").value.trim(),
+    precio: priceFromInput(row.querySelector("[data-service-price]").value)
+  }));
+  data.mostrarTotal = Boolean(form.elements.mostrarTotal && form.elements.mostrarTotal.checked);
   return data;
 }
 
 function applyData(data) {
+  if (data.descuentoTipo !== "pesos" && data.descuentoTipo !== "porcentaje") data.descuentoTipo = "porcentaje";
+  if (data.descuento == null) data.descuento = "";
   const form = document.getElementById("form");
   for (const [key, value] of Object.entries(data)) {
     const field = form.elements[key];
-    if (field && "value" in field) field.value = value ?? "";
+    if (!field || !("value" in field) || field.type === "checkbox") continue;
+    field.value = value ?? "";
   }
+  const totalBox = form.elements.mostrarTotal;
+  if (totalBox) totalBox.checked = packageTotalChecked(data);
   paintList("extras", data.extras && data.extras.length ? data.extras : [], "optional");
   paintList("entregables", data.entregables);
   paintList("pagos", data.pagos);
@@ -166,7 +189,27 @@ function applyData(data) {
   paintList("terminos", data.terminos);
   paintList("correos", data.correos);
   paintList("telefonos", data.telefonos);
+  paintServicios(data.servicios || []);
   render();
+}
+
+function serviceRow(item) {
+  const nombre = item && item.nombre ? item.nombre : "";
+  const detalle = item && item.detalle ? item.detalle : "";
+  const hasPrice = item && item.precio !== undefined && item.precio !== null && item.precio !== "";
+  const precio = hasPrice ? formatMiles(item.precio) : "";
+  return `<div class="service-row">
+    <input type="text" data-service-name placeholder="Nombre del servicio" value="${esc(nombre)}">
+    <button class="icon-btn" type="button" data-remove aria-label="Quitar servicio">×</button>
+    <label class="field service-price"><span>Precio <em class="hint">solo en esta cotización</em></span>
+      <input type="text" data-service-price inputmode="numeric" placeholder="0" value="${esc(precio)}" autocomplete="off">
+    </label>
+    <textarea data-service-detail placeholder="Detalle para esta cotización">${esc(detalle)}</textarea>
+  </div>`;
+}
+
+function paintServicios(items) {
+  document.getElementById("servicios").innerHTML = (items || []).map((item) => serviceRow(item)).join("");
 }
 
 function filled(list) {
@@ -179,6 +222,52 @@ function row(label, value) {
   return `<p class="row"><span class="k">${esc(label)}:</span> ${esc(text)}</p>`;
 }
 
+function serviceItems(items) {
+  return (items || []).map((item) => {
+    const nombre = String(item && item.nombre || "").trim();
+    const detalle = String(item && item.detalle || "").trim();
+    const text = nombre && detalle ? nombre + ": " + detalle : (nombre || detalle);
+    const price = servicePriceText(item);
+    if (text && price) return text + " — " + price;
+    return text || price;
+  }).filter(Boolean);
+}
+
+function servicePriceText(item) {
+  if (!item || item.precio === "" || item.precio == null) return "";
+  return formatCop(item.precio);
+}
+
+function packageTotalChecked(data) {
+  if (data.mostrarTotal === true || data.mostrarTotal === "on") return true;
+  if (data.mostrarTotal === false || data.mostrarTotal === "false") return false;
+  const hasLinePrice = (data.servicios || []).some((item) => item && item.precio !== "" && item.precio != null);
+  if (hasLinePrice) return false;
+  return /\d/.test(String(data.valor || ""));
+}
+
+function serviceTable(items) {
+  const rows = (items || []).map((item) => {
+    const nombre = String(item && item.nombre || "").trim();
+    const detalle = String(item && item.detalle || "").trim();
+    const price = servicePriceText(item);
+    if (!nombre && !detalle && !price) return null;
+    return { nombre, detalle, price };
+  }).filter(Boolean);
+  if (!rows.length) return "";
+  const showPrice = rows.some((row) => row.price);
+  const head = `<tr><th>Descripción</th>${showPrice ? `<th class="num">Valor</th>` : ""}</tr>`;
+  const body = rows.map((row) => {
+    const desc = [
+      row.nombre ? `<strong>${esc(row.nombre)}</strong>` : "",
+      row.detalle ? `<span class="detail">${esc(row.detalle)}</span>` : ""
+    ].filter(Boolean).join("");
+    const value = showPrice ? `<td class="num">${esc(row.price)}</td>` : "";
+    return `<tr><td>${desc}</td>${value}</tr>`;
+  }).join("");
+  return `<table class="price-table"><thead>${head}</thead><tbody>${body}</tbody></table>`;
+}
+
 function bullets(items) {
   const list = filled(items);
   if (!list.length) return "";
@@ -189,8 +278,162 @@ const iconMail = `<svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-wid
 const iconPin = `<svg viewBox="0 0 24 24" fill="white" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6a2.5 2.5 0 0 1 0 5.5z"/></svg>`;
 const iconPhone = `<svg viewBox="0 0 24 24" fill="white" aria-hidden="true"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 7a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1 11.4 11.4 0 0 0 .57 3.6 1 1 0 0 1-.25 1l-2.22 2.2z"/></svg>`;
 
+function parseMoney(value) {
+  const digits = String(value ?? "").replace(/\D/g, "");
+  if (!digits) return 0;
+  return Number(digits);
+}
+
+function priceFromInput(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  return parseMoney(raw);
+}
+
+function parsePercent(value) {
+  const cleaned = String(value ?? "").trim().replace("%", "").replace(/\s/g, "").replace(",", ".");
+  const n = Number(cleaned);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(100, n);
+}
+
+function formatMiles(value) {
+  return Math.round(Number(value) || 0).toLocaleString("es-CO");
+}
+
+function formatCop(value) {
+  return "$" + formatMiles(value);
+}
+
+function formatPercent(value) {
+  const n = parsePercent(value);
+  if (!n) return "";
+  return String(Math.round(n * 100) / 100).replace(".", ",");
+}
+
+function marginLabel(amount) {
+  const n = parseMoney(amount);
+  const empresa = Math.round(n * 0.3);
+  return "Empresa 30% " + formatCop(empresa) + " · Fotógrafo 70% " + formatCop(n - empresa);
+}
+
+function hasPricedServices(servicios) {
+  const list = servicios || [];
+  if (!list.length) return false;
+  return list.every((item) => item.precio !== "" && item.precio !== undefined && item.precio !== null);
+}
+
+function discountOf(subtotal, data) {
+  let descuento = 0;
+  if (data.descuentoTipo === "pesos") descuento = Math.min(subtotal, parseMoney(data.descuento));
+  else descuento = Math.round(subtotal * parsePercent(data.descuento) / 100);
+  if (descuento < 0) descuento = 0;
+  return { descuento, cliente: Math.max(0, subtotal - descuento) };
+}
+
+function computeTotals(data) {
+  const priced = hasPricedServices(data.servicios);
+  let subtotal = 0;
+  let descuento = 0;
+  let cliente = 0;
+  let known = false;
+  if (priced) {
+    subtotal = (data.servicios || []).reduce((sum, item) => {
+      return sum + (item.precio === "" || item.precio == null ? 0 : Number(item.precio) || 0);
+    }, 0);
+    known = true;
+  } else if (/\d/.test(String(data.valor || ""))) {
+    subtotal = parseMoney(data.valor);
+    known = true;
+  }
+  if (known) {
+    const cut = discountOf(subtotal, data);
+    descuento = cut.descuento;
+    cliente = cut.cliente;
+  }
+  const empresa = known ? Math.round(cliente * 0.3) : 0;
+  const fotografo = known ? cliente - empresa : 0;
+  return { priced, known, subtotal, descuento, cliente, empresa, fotografo };
+}
+
+function clientFacingValue(data) {
+  const totals = computeTotals(data);
+  if (totals.known) return formatCop(totals.cliente);
+  return String(data.valor || "").trim();
+}
+
+function paintMargin(totals) {
+  const set = (key, value) => {
+    const el = document.querySelector(`[data-sum="${key}"]`);
+    if (el) el.textContent = value;
+  };
+  document.getElementById("precio-note").hidden = !totals.known;
+  const pending = (document.querySelectorAll("#servicios .service-row").length > 0) && !totals.priced;
+  document.getElementById("precio-falta").hidden = !pending;
+  const hint = document.querySelector("[data-valor-hint]");
+  const showPackage = document.querySelector("[name=mostrarTotal]");
+  if (hint) {
+    if (showPackage && !showPackage.checked) hint.textContent = "no sale en el PDF";
+    else if (!totals.priced && totals.descuento) hint.textContent = "antes del descuento";
+    else hint.textContent = "lo ve el cliente";
+  }
+  if (totals.known) {
+    set("subtotal", formatCop(totals.subtotal));
+    set("descuento", totals.descuento ? "−" + formatCop(totals.descuento) : formatCop(0));
+  }
+  if (!totals.known) {
+    set("cliente", "—");
+    set("empresa", "—");
+    set("fotografo", "—");
+    return;
+  }
+  set("cliente", formatCop(totals.cliente));
+  set("empresa", formatCop(totals.empresa));
+  set("fotografo", formatCop(totals.fotografo));
+}
+
+function syncDiscountField() {
+  const tipo = document.querySelector("[name=descuentoTipo]");
+  const input = document.querySelector("[name=descuento]");
+  if (!tipo || !input) return;
+  const pesos = tipo.value === "pesos";
+  input.placeholder = pesos ? "50000" : "10";
+  input.inputMode = pesos ? "numeric" : "decimal";
+}
+
+function syncQuotePrice(data) {
+  syncDiscountField();
+  const valor = document.querySelector("#form [name=valor]");
+  if (valor.readOnly && !hasPricedServices(data.servicios)) {
+    const partial = (data.servicios || []).reduce((sum, item) => {
+      if (item.precio === "" || item.precio == null) return sum;
+      return sum + (Number(item.precio) || 0);
+    }, 0);
+    if (partial) valor.value = formatCop(partial);
+    else {
+      const discountInput = document.querySelector("[name=descuento]");
+      if (discountInput) discountInput.value = "";
+      data.descuento = "";
+    }
+    data.valor = valor.value;
+  }
+  const totals = computeTotals(data);
+  paintMargin(totals);
+  if (!totals.priced) {
+    valor.readOnly = false;
+    valor.classList.remove("is-locked");
+    return data;
+  }
+  const text = formatCop(totals.cliente);
+  valor.value = text;
+  valor.readOnly = true;
+  valor.classList.add("is-locked");
+  data.valor = text;
+  return data;
+}
+
 function render() {
-  const data = readForm();
+  const data = syncQuotePrice(readForm());
   const fecha = formatFecha(data.fecha);
   const entregables = filled(data.entregables);
   const pagos = filled(data.pagos);
@@ -202,6 +445,7 @@ function render() {
 
   const service = [
     row("Descripción del servicio", data.descripcion),
+    serviceTable(data.servicios),
     row("Fecha y hora", formatFechaHora(data.fechaServicio, data.horaServicio)),
     row("Tiempo estimado", data.tiempo),
     row("Lugar", data.lugar),
@@ -213,8 +457,13 @@ function render() {
     entregables.length ? `<p class="row"><span class="k">Entregables:</span></p>${bullets(entregables)}` : ""
   ].join("");
 
+  const totals = computeTotals(data);
+  const clientPrice = totals.known ? formatCop(totals.cliente) : data.valor;
+  const showTotal = data.mostrarTotal && String(clientPrice || "").trim();
   const invest = [
-    row(data.valorEtiqueta || "Valor total del paquete", data.valor),
+    showTotal && totals.descuento ? row("Subtotal", formatCop(totals.subtotal)) : "",
+    showTotal && totals.descuento ? row("Descuento", "−" + formatCop(totals.descuento)) : "",
+    showTotal ? row(data.valorEtiqueta || "Valor total del paquete", clientPrice) : "",
     pagos.length ? `<p class="row"><span class="k">Condiciones de pago:</span></p>${bullets(pagos)}` : ""
   ].join("");
 
@@ -236,7 +485,7 @@ function render() {
       </div>
       <h2 class="doc-title">Cotización</h2>
       <div class="service">${service}</div>
-      ${(data.valor.trim() || pagos.length) ? `<h2 class="section-title">Inversión</h2><div class="invest">${invest}</div>` : ""}
+      ${invest.trim() ? `<h2 class="section-title">Inversión</h2><div class="invest">${invest}</div>` : ""}
       ${responsabilidades.length ? `<h2 class="section-title">Responsabilidades del cliente</h2>${bullets(responsabilidades)}` : ""}
       <div class="spacer"></div>
       ${terminos.length ? `<section class="terms"><h2>Términos y condiciones</h2>${bullets(terminos)}</section>` : ""}
@@ -262,14 +511,28 @@ function render() {
 
 document.getElementById("form").addEventListener("input", render);
 document.getElementById("form").addEventListener("change", render);
+document.getElementById("form").addEventListener("focusout", (event) => {
+  const input = event.target;
+  if (input.matches("[data-service-price]")) {
+    if (!input.value.trim()) return;
+    input.value = formatMiles(parseMoney(input.value));
+    return;
+  }
+  if (input.name !== "descuento") return;
+  if (!input.value.trim()) return;
+  const tipo = document.querySelector("[name=descuentoTipo]").value;
+  input.value = tipo === "pesos" ? formatMiles(parseMoney(input.value)) : formatPercent(input.value);
+  render();
+});
 
 document.getElementById("form").addEventListener("click", (event) => {
   const remove = event.target.closest("[data-remove]");
   if (remove) {
-    const rowEl = remove.closest(".list-row, .extra-row");
+    const rowEl = remove.closest(".list-row, .extra-row, .service-row");
+    if (!rowEl) return;
     const list = rowEl.parentElement;
     rowEl.remove();
-    if (!list.children.length && list.id !== "extras" && list.id !== "responsabilidades") {
+    if (!list.children.length && list.id !== "extras" && list.id !== "responsabilidades" && list.id !== "servicios") {
       list.insertAdjacentHTML("beforeend", listRow("text", ""));
     }
     render();
@@ -284,7 +547,290 @@ document.getElementById("form").addEventListener("click", (event) => {
   }
 });
 
-document.getElementById("print").addEventListener("click", () => window.print());
+let history = [];
+let currentId = null;
+
+function snapshot(data) {
+  return JSON.parse(JSON.stringify(data));
+}
+
+function pdfFileName(data) {
+  const cliente = String(data.cliente || "").trim() || "Sin cliente";
+  const fecha = String(data.fecha || "").trim() || new Date().toISOString().slice(0, 10);
+  return ("Cotización " + cliente + " " + fecha + ".pdf").replace(/[<>:"/\\|?*\u0000-\u001F]/g, "").replace(/\s+/g, " ").trim();
+}
+
+function formatSavedAt(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const mes = MESES[date.getMonth()].slice(0, 3);
+  const hour = date.getHours();
+  const minute = String(date.getMinutes()).padStart(2, "0");
+  const period = hour < 12 ? "a. m." : "p. m.";
+  const hour12 = hour % 12 || 12;
+  return date.getDate() + " " + mes + ". " + date.getFullYear() + ", " + hour12 + ":" + minute + " " + period;
+}
+
+function setStatus(text, kind) {
+  const status = document.getElementById("history-status");
+  status.textContent = text;
+  status.classList.toggle("is-ok", kind === "ok");
+  status.classList.toggle("is-error", kind === "error");
+}
+
+function mergeHistory(localItems, driveItems) {
+  const map = new Map();
+  for (const item of [...localItems, ...driveItems]) {
+    if (!item || !item.id) continue;
+    const prev = map.get(item.id);
+    if (!prev || String(item.savedAt) > String(prev.savedAt)) map.set(item.id, item);
+  }
+  return [...map.values()].sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt)));
+}
+
+function sameQuote(a, b) {
+  if (!a || !b) return false;
+  return ["cliente", "telefono", "descripcion", "valor", "fecha", "fechaServicio", "lugar"].every((key) => {
+    return String(a[key] || "") === String(b[key] || "");
+  });
+}
+
+function makeEntry(data, fileName) {
+  const copy = snapshot(data);
+  return {
+    id: crypto.randomUUID(),
+    savedAt: new Date().toISOString(),
+    cliente: String(copy.cliente || "").trim(),
+    descripcion: String(copy.descripcion || "").trim(),
+    valor: clientFacingValue(copy),
+    fecha: String(copy.fecha || ""),
+    fileName: fileName || "",
+    data: copy
+  };
+}
+
+function renderHistory() {
+  const list = document.getElementById("history-list");
+  if (!history.length) {
+    list.innerHTML = `<p class="history-empty">Todavía no hay cotizaciones guardadas.</p>`;
+    return;
+  }
+  list.innerHTML = history.map((entry) => {
+    const title = entry.cliente || "Sin cliente";
+    const subtitle = [entry.descripcion || "Sin descripción", entry.valor, formatFecha(entry.fecha)].filter(Boolean).join(" · ");
+    const where = entry.fileId ? "PDF en Drive · " + formatSavedAt(entry.savedAt) : "Sin PDF en Drive · " + formatSavedAt(entry.savedAt);
+    const pdfButton = entry.fileId && window.chstudio
+      ? `<button class="icon-btn history-pdf" type="button" data-pdf aria-label="Abrir PDF">PDF</button>`
+      : `<span></span>`;
+    return `<article class="history-item${entry.id === currentId ? " is-current" : ""}" data-id="${esc(entry.id)}">
+      <button class="history-open" type="button">
+        <strong>${esc(title)}</strong>
+        <span>${esc(subtitle)}</span>
+        <span>${esc(where)}</span>
+      </button>
+      ${pdfButton}
+      <button class="icon-btn" type="button" data-delete aria-label="Quitar del historial">×</button>
+    </article>`;
+  }).join("");
+}
+
+async function persistHistory() {
+  history.forEach((entry) => {
+    const totals = computeTotals(entry.data || {});
+    if (totals.known) entry.totales = totals;
+  });
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch (err) { /* ignore quota */ }
+  let drive = { ok: true };
+  if (window.chstudio) {
+    const status = await window.chstudio.driveStatus();
+    if (status.google) drive = await window.chstudio.writeHistory(history);
+  }
+  renderHistory();
+  try { if (window.chCrm) window.chCrm.refresh(); } catch (err) { /* la ficha se vuelve a pintar al abrir Clientes */ }
+  try { if (window.chDash) window.chDash.refresh(); } catch (err) { /* el tablero se vuelve a pintar al abrir Ingresos */ }
+  return drive;
+}
+
+function rememberDraft(data) {
+  const hasContent = [data.cliente, data.descripcion, data.valor].some((value) => String(value || "").trim());
+  if (!hasContent || history.length) return;
+  const entry = makeEntry(data, "");
+  history = [entry];
+  currentId = entry.id;
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch (err) { /* ignore quota */ }
+}
+
+async function saveQuote() {
+  render();
+  const data = readForm();
+  let entry = history.find((item) => item.id === currentId);
+  if (!entry) {
+    entry = makeEntry(data, "");
+    currentId = entry.id;
+    history.unshift(entry);
+  }
+  const desiredName = pdfFileName(data);
+  entry.savedAt = new Date().toISOString();
+  entry.cliente = String(data.cliente || "").trim();
+  entry.descripcion = String(data.descripcion || "").trim();
+  entry.valor = clientFacingValue(data);
+  entry.fecha = String(data.fecha || "");
+  entry.data = snapshot(data);
+  entry.estado = ["Borrador", "Enviada", "En negociación", "Aprobada", "Rechazada"].includes(data.estado) ? data.estado : (entry.estado || "Borrador");
+  entry.clienteId = String(data.clienteId || "");
+  entry.data.estado = entry.estado;
+  entry.data.clienteId = entry.clienteId;
+  history = [entry, ...history.filter((item) => item.id !== entry.id)];
+
+  if (!window.chstudio) {
+    await persistHistory();
+    setStatus("Cotización guardada en el historial de este navegador.", "ok");
+    window.print();
+    return;
+  }
+
+  const previousId = entry.fileId || "";
+  const result = await window.chstudio.savePdf({
+    fileName: desiredName,
+    fileId: previousId
+  });
+  if (!result.ok) {
+    await persistHistory();
+    setStatus(result.message || "No se pudo guardar el PDF en Drive. Pulsa Conectar Google e inicia sesión con chstudiocali@gmail.com.", "error");
+    return;
+  }
+  if (previousId && result.fileId && previousId !== result.fileId) {
+    await window.chstudio.deletePdf(previousId);
+  }
+  entry.fileName = result.fileName;
+  entry.fileId = result.fileId;
+  const saved = await persistHistory();
+  if (!saved.ok) {
+    setStatus("El PDF se guardó en Drive, pero no se pudo actualizar la hoja CRM.", "error");
+    return;
+  }
+  setStatus("PDF guardado en el Drive de chstudiocali@gmail.com: " + result.fileName, "ok");
+}
+
+async function openHistory(id) {
+  const entry = history.find((item) => item.id === id);
+  if (!entry || !entry.data) return;
+  currentId = entry.id;
+  applyData(entry.data);
+  renderHistory();
+}
+
+async function openHistoryPdf(id) {
+  const entry = history.find((item) => item.id === id);
+  if (!entry || !entry.fileId || !window.chstudio) return;
+  const result = await window.chstudio.openPdf(entry.fileId);
+  if (!result.ok) setStatus(result.message || "No se pudo abrir el PDF.", "error");
+}
+
+async function removeHistory(id) {
+  const entry = history.find((item) => item.id === id);
+  if (!entry) return;
+  const hasPdf = Boolean(entry.fileId);
+  const message = hasPdf
+    ? "¿Quitar esta cotización del historial y borrar su PDF de Drive?"
+    : "¿Quitar esta cotización del historial?";
+  if (!window.confirm(message)) return;
+  if (hasPdf && window.chstudio) {
+    const result = await window.chstudio.deletePdf(entry.fileId);
+    if (!result.ok) {
+      setStatus(result.message || "No se pudo borrar el PDF.", "error");
+      return;
+    }
+  }
+  history = history.filter((item) => item.id !== id);
+  if (currentId === id) currentId = null;
+  await persistHistory();
+  setStatus(hasPdf ? "Cotización y PDF eliminados." : "Cotización quitada del historial.", "ok");
+}
+
+function whatsappPhone(value) {
+  let digits = String(value || "").replace(/\D/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.length === 10) digits = "57" + digits;
+  if (digits.length < 11 || digits.length > 15) return "";
+  return digits;
+}
+
+function whatsappMessage(data) {
+  const lines = ["Hola, te comparto la cotización de CH Studio.", ""];
+  const cliente = String(data.cliente || "").trim();
+  const descripcion = String(data.descripcion || "").trim();
+  const lugar = String(data.lugar || "").trim();
+  const totals = computeTotals(data);
+  const valor = totals.known ? formatCop(totals.cliente) : String(data.valor || "").trim();
+  const cuando = formatFechaHora(data.fechaServicio, data.horaServicio);
+  if (cliente) lines.push("Cliente: " + cliente);
+  if (descripcion) lines.push("Servicio: " + descripcion);
+  const servicios = serviceItems(data.servicios);
+  if (servicios.length) {
+    lines.push("", "Servicios:");
+    servicios.forEach((item) => lines.push("• " + item));
+  }
+  if (cuando) lines.push("Fecha y hora: " + cuando);
+  if (lugar) lines.push("Lugar: " + lugar);
+  if (data.mostrarTotal && totals.descuento) {
+    lines.push("Subtotal: " + formatCop(totals.subtotal));
+    lines.push("Descuento: −" + formatCop(totals.descuento));
+  }
+  if (data.mostrarTotal && valor) lines.push((String(data.valorEtiqueta || "Valor").replace(/:$/, "")) + ": " + valor);
+  const pagos = filled(data.pagos);
+  if (pagos.length) {
+    lines.push("", "Condiciones de pago:");
+    pagos.forEach((item) => lines.push("• " + item));
+  }
+  lines.push("", "Quedo atento a tus comentarios.");
+  return lines.join("\n");
+}
+
+async function openUrl(url) {
+  if (window.chstudio) {
+    const result = await window.chstudio.openExternal(url);
+    if (!result.ok) return { ok: false, message: result.message || "No se pudo abrir el enlace." };
+    return { ok: true };
+  }
+  const opened = window.open(url, "_blank", "noopener");
+  if (!opened) return { ok: false, message: "El navegador bloqueó la ventana. Permite ventanas emergentes para este sitio." };
+  return { ok: true };
+}
+
+async function shareWhatsApp() {
+  render();
+  const data = readForm();
+  const phone = whatsappPhone(data.telefono);
+  const text = encodeURIComponent(whatsappMessage(data));
+  const url = phone ? "https://wa.me/" + phone + "?text=" + text : "https://wa.me/?text=" + text;
+  const opened = await openUrl(url);
+  if (!opened.ok) {
+    setStatus(opened.message || "No se pudo abrir WhatsApp.", "error");
+    return;
+  }
+  setStatus(
+    phone
+      ? "WhatsApp se abrió con el chat del cliente y la cotización lista para enviar."
+      : "WhatsApp se abrió para que elijas el chat. Agrega el teléfono del cliente si quieres abrir su conversación directo.",
+    "ok"
+  );
+}
+
+document.getElementById("whatsapp").addEventListener("click", () => {
+  shareWhatsApp();
+});
+document.getElementById("print").addEventListener("click", async () => {
+  const button = document.getElementById("print");
+  button.disabled = true;
+  button.textContent = "Guardando...";
+  try {
+    await saveQuote();
+  } finally {
+    button.disabled = false;
+    button.textContent = "Generar PDF";
+  }
+});
 document.getElementById("example").addEventListener("click", () => {
   const current = readForm();
   const sample = example();
@@ -292,7 +838,9 @@ document.getElementById("example").addEventListener("click", () => {
   if (filled(current.telefonos).length) sample.telefonos = current.telefonos;
   if (current.direccion.trim()) sample.direccion = current.direccion;
   if (filled(current.terminos).length) sample.terminos = current.terminos;
+  currentId = null;
   applyData(sample);
+  renderHistory();
 });
 document.getElementById("clear").addEventListener("click", () => {
   const current = readForm();
@@ -302,14 +850,373 @@ document.getElementById("clear").addEventListener("click", () => {
   fresh.telefonos = filled(current.telefonos).length ? current.telefonos : fresh.telefonos;
   fresh.direccion = current.direccion.trim() || fresh.direccion;
   fresh.valorEtiqueta = current.valorEtiqueta.trim() || fresh.valorEtiqueta;
+  currentId = null;
   applyData(fresh);
+  renderHistory();
+});
+document.getElementById("history-list").addEventListener("click", (event) => {
+  const item = event.target.closest("[data-id]");
+  if (!item) return;
+  const id = item.getAttribute("data-id");
+  if (event.target.closest("[data-delete]")) {
+    removeHistory(id);
+    return;
+  }
+  if (event.target.closest("[data-pdf]")) {
+    openHistoryPdf(id);
+    return;
+  }
+  openHistory(id);
+});
+document.getElementById("choose-drive").addEventListener("click", async () => {
+  const chosen = await window.chstudio.chooseDriveFolder();
+  if (!chosen.ok) {
+    setStatus(chosen.message || "No se pudo conectar con Google.", "error");
+    return;
+  }
+  const remote = await window.chstudio.readHistory();
+  history = mergeHistory(history, remote);
+  await persistHistory();
+  if (window.chCrm) await window.chCrm.syncDrive();
+  const who = chosen.email ? " con " + chosen.email : "";
+  setStatus("Conectado" + who + ". Los PDF quedan en la carpeta de Drive y los clientes en la hoja CRM.", "ok");
+});
+document.getElementById("open-drive").addEventListener("click", async () => {
+  await window.chstudio.openDriveFolder();
+  setStatus("Abrí la carpeta de cotizaciones en el Drive de chstudiocali@gmail.com.", "ok");
 });
 
-let saved = null;
-try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null"); } catch (err) { saved = null; }
-if (saved && saved.fechaHora === "Por definir" && !saved.horaServicio) saved.horaServicio = "por-definir";
-if (new URLSearchParams(location.search).has("ejemplo")) {
-  applyData(example());
-} else {
-  applyData(saved && saved.cliente !== undefined ? saved : defaults());
+const CATALOG_KEY = "chstudio-servicios-v1";
+const CATALOG_SEED = [
+  ["sesion-fotos-60", "Servicios Individuales", "Sesión fotos 60 min", "Todas las fotos con edición profesional de color y luz", 350000],
+  ["fotografia-1h-raw", "Servicios Individuales", "Servicio fotografía 1h RAW", "Registro fotográfico sin edición. Entrega directa en RAW", 250000],
+  ["video-1-min", "Servicios Individuales", "Video individual (1 min)", "Video corto tipo Reel/TikTok (grabación y edición)", 300000],
+  ["video-3-4-min", "Servicios Individuales", "Video individual (3 a 4 min)", "Video de formato medio/largo (grabación y edición)", 600000],
+  ["dia-extra", "Servicios Individuales", "Día extra de grabación", "Jornada adicional de rodaje para paquetes o producciones", 560000],
+  ["creacion-guion", "Servicios Individuales", "Creación de guión", "Propuesta narrativa y estructura para videos de hasta 1 min", 60000],
+  ["fotografo-por-horas", "Servicio por horas", "Fotógrafo por horas", "Mínimo 2h, se entrega todo el material", 300000],
+  ["paquete-1-creadores", "Paquetes Creadores", "Paquete #1 creadores", "8 Videos mensuales (máx 1 min, grabación y edición) + Pack fotografía carrusel. 1 día de rodaje", 1450000],
+  ["paquete-2-creadores", "Paquetes Creadores", "Paquete #2 creadores", "12 Videos mensuales (máx 1 min, grabación y edición) + Pack fotografía carrusel. Hasta 2 días de rodaje", 2100000],
+  ["mascotas-esencial", "Fotografía Mascotas", "Esencial", "60 min, 10 fotos editadas, fondo negro + locación, tutor + perro. Digital", 280000],
+  ["mascotas-signature", "Fotografía Mascotas", "Signature", "Hasta 2h, 15 fotos editadas, fondo negro + locación, tutor + perro, Cuadro 20x30", 450000],
+  ["mascotas-legado", "Fotografía Mascotas", "Legado", "Hasta 2h, 15 fotos editadas, 2 cuadros 20x30 + 1 retablo 30x45, guía + obsequio", 620000],
+  ["mascotas-foto-adicional", "Fotografía Mascotas", "Foto adicional", "Unidad de fotografía adicional editada", 50000],
+  ["sesion-digital", "Precios Social & Combos", "Sesión digital sola", "Entrega en formato digital de alta resolución", 300000],
+  ["cuadro-50x70", "Precios Social & Combos", "Cuadro 50x70", "Impresión de alta calidad cuadro 50x70", 100000],
+  ["sesion-cuadro-50x70", "Precios Social & Combos", "Sesión + Cuadro 50x70", "Sesión fotográfica + Cuadro impreso 50x70", 380000],
+  ["photobook-20x60", "Precios Social & Combos", "Photobook 20x60", "Photobook impreso 20x60", 1080000],
+  ["photobook-20x60-cuadro", "Precios Social & Combos", "Photobook 20x60 + Cuadro 50x70", "Photobook 20x60 + Cuadro impreso 50x70", 1180000],
+  ["photobook-30x60", "Precios Social & Combos", "Photobook 30x60", "Photobook impreso 30x60", 1200000],
+  ["photobook-30x60-cuadro", "Precios Social & Combos", "Photobook 30x60 + Cuadro 50x70", "Photobook 30x60 + Cuadro impreso 50x70", 1300000]
+];
+const SEED_PRICE = new Map(CATALOG_SEED.map((item) => [item[0], item[4]]));
+
+let catalog = [];
+let catalogTimer = null;
+
+function seedCatalog() {
+  return CATALOG_SEED.map((item) => ({
+    id: item[0],
+    categoria: item[1],
+    nombre: item[2],
+    detalle: item[3],
+    precio: item[4],
+    updatedAt: "2026-12-14T00:00:00.000Z"
+  }));
 }
+
+function loadCatalogLocal() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CATALOG_KEY) || "null");
+    if (Array.isArray(parsed)) return parsed;
+  } catch (err) { /* primera vez */ }
+  return null;
+}
+
+function mergeCatalog(localItems, driveItems) {
+  const map = new Map();
+  for (const item of [...localItems, ...driveItems]) {
+    if (!item || !item.id) continue;
+    const prev = map.get(item.id);
+    if (!prev || String(item.updatedAt) > String(prev.updatedAt)) map.set(item.id, item);
+  }
+  const order = [];
+  const seen = new Set();
+  for (const item of [...localItems, ...driveItems]) {
+    if (!item || !item.id || seen.has(item.id) || !map.has(item.id)) continue;
+    seen.add(item.id);
+    order.push(item.id);
+  }
+  return order.map((id) => map.get(id));
+}
+
+function groupedCatalog() {
+  const groups = [];
+  const index = new Map();
+  catalog.forEach((item) => {
+    const categoria = String(item.categoria || "").trim() || "Otros";
+    if (!index.has(categoria)) {
+      index.set(categoria, groups.length);
+      groups.push({ categoria, items: [] });
+    }
+    groups[index.get(categoria)].items.push(item);
+  });
+  return groups;
+}
+
+function catalogCard(item) {
+  const precio = item.precio === undefined || item.precio === null || item.precio === "" ? "" : formatMiles(item.precio);
+  return `<article class="catalog-item" data-id="${esc(item.id)}">
+    <label class="field"><span>Categoría</span><input type="text" data-cat="categoria" value="${esc(item.categoria || "")}"></label>
+    <label class="field"><span>Nombre</span><input type="text" data-cat="nombre" value="${esc(item.nombre || "")}"></label>
+    <label class="field"><span>Descripción</span><textarea data-cat="detalle">${esc(item.detalle || "")}</textarea></label>
+    <label class="field"><span>Precio (COP)</span><input type="text" data-cat="precio" inputmode="numeric" value="${esc(precio)}" autocomplete="off"></label>
+    <p class="split-hint" data-split>${esc(marginLabel(item.precio))}</p>
+    <button class="btn-ghost" type="button" data-catalog-delete>Quitar del catálogo</button>
+  </article>`;
+}
+
+function renderCatalog() {
+  const list = document.getElementById("catalog-list");
+  const datalist = document.getElementById("categorias");
+  const groups = groupedCatalog();
+  datalist.innerHTML = groups.map((group) => `<option value="${esc(group.categoria)}"></option>`).join("");
+  if (!groups.length) {
+    list.innerHTML = `<p class="history-empty">El catálogo está vacío. Agrega el primer servicio arriba.</p>`;
+    return;
+  }
+  list.innerHTML = groups.map((group) => {
+    return `<h3 class="catalog-group">${esc(group.categoria)}</h3>` + group.items.map(catalogCard).join("");
+  }).join("");
+}
+
+function renderCatalogPicker() {
+  const select = document.getElementById("catalog-pick");
+  const current = select.value;
+  const options = [`<option value="">Seleccionar servicio</option>`];
+  groupedCatalog().forEach((group) => {
+    const items = group.items.filter((item) => String(item.nombre || "").trim());
+    if (!items.length) return;
+    options.push(`<optgroup label="${esc(group.categoria)}">`);
+    items.forEach((item) => {
+      const price = item.precio === "" || item.precio == null ? "" : " · " + formatCop(item.precio);
+      options.push(`<option value="${esc(item.id)}">${esc(item.nombre.trim() + price)}</option>`);
+    });
+    options.push("</optgroup>");
+  });
+  select.innerHTML = options.join("");
+  if ([...select.options].some((option) => option.value === current)) select.value = current;
+}
+
+function persistCatalog() {
+  try { localStorage.setItem(CATALOG_KEY, JSON.stringify(catalog)); } catch (err) { /* ignore quota */ }
+  clearTimeout(catalogTimer);
+  catalogTimer = setTimeout(() => { writeCatalogDrive(); }, 400);
+}
+
+async function writeCatalogDrive() {
+  if (!window.chstudio) return { ok: true };
+  const status = await window.chstudio.driveStatus();
+  if (!status.folder) return { ok: true };
+  return window.chstudio.writeCatalog(catalog);
+}
+
+async function loadCatalog(folderReady) {
+  const local = loadCatalogLocal();
+  catalog = local || seedCatalog();
+  let remoteEmpty = true;
+  if (window.chstudio && folderReady) {
+    const remote = await window.chstudio.readCatalog();
+    remoteEmpty = !remote.length;
+    if (remote.length) catalog = mergeCatalog(catalog, remote);
+  }
+  const priced = ensurePrices(catalog);
+  catalog = priced.items;
+  try { localStorage.setItem(CATALOG_KEY, JSON.stringify(catalog)); } catch (err) { /* ignore quota */ }
+  renderCatalogPicker();
+  if (window.chstudio && folderReady && (priced.changed || remoteEmpty)) await writeCatalogDrive();
+}
+
+function ensurePrices(items) {
+  let changed = false;
+  const next = items.map((item) => {
+    const missing = item.precio === undefined || item.precio === null || item.precio === "";
+    if (!missing) {
+      const precio = parseMoney(item.precio);
+      if (precio !== item.precio) {
+        changed = true;
+        return { ...item, precio };
+      }
+      return item;
+    }
+    changed = true;
+    return {
+      ...item,
+      precio: SEED_PRICE.has(item.id) ? SEED_PRICE.get(item.id) : 0,
+      updatedAt: new Date().toISOString()
+    };
+  });
+  return { items: next, changed };
+}
+
+function showView(name) {
+  document.getElementById("quote-view").hidden = name !== "quote";
+  document.getElementById("catalog-view").hidden = name !== "catalog";
+  document.getElementById("crm-view").hidden = name !== "crm";
+  document.getElementById("dash-view").hidden = name !== "dash";
+  document.getElementById("show-quote").classList.toggle("is-on", name === "quote");
+  document.getElementById("show-catalog").classList.toggle("is-on", name === "catalog");
+  document.getElementById("show-crm").classList.toggle("is-on", name === "crm");
+  document.getElementById("show-dash").classList.toggle("is-on", name === "dash");
+  document.querySelector(".app").classList.toggle("is-wide", name === "crm" || name === "dash");
+  if (name === "quote") renderCatalogPicker();
+  if (name === "catalog") renderCatalog();
+  if (name === "crm" && window.chCrm) window.chCrm.refresh();
+  if (name === "dash" && window.chDash) window.chDash.refresh();
+}
+
+document.getElementById("show-quote").addEventListener("click", () => showView("quote"));
+document.getElementById("show-catalog").addEventListener("click", () => showView("catalog"));
+document.getElementById("show-crm").addEventListener("click", () => showView("crm"));
+document.getElementById("show-dash").addEventListener("click", () => showView("dash"));
+document.getElementById("add-service").addEventListener("click", () => {
+  const select = document.getElementById("catalog-pick");
+  const item = catalog.find((service) => service.id === select.value);
+  if (!item) return;
+  const list = document.getElementById("servicios");
+  list.insertAdjacentHTML("beforeend", serviceRow({ nombre: item.nombre, detalle: item.detalle, precio: parseMoney(item.precio) }));
+  select.value = "";
+  const prices = list.querySelectorAll("[data-service-price]");
+  prices[prices.length - 1].focus();
+  render();
+});
+document.getElementById("catalog-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const data = new FormData(event.target);
+  const nombre = String(data.get("nombre") || "").trim();
+  const detalle = String(data.get("detalle") || "").trim();
+  const categoria = String(data.get("categoria") || "").trim() || "Otros";
+  const precio = parseMoney(data.get("precio"));
+  if (!nombre || !detalle) return;
+  catalog.push({
+    id: crypto.randomUUID(),
+    categoria,
+    nombre,
+    detalle,
+    precio,
+    updatedAt: new Date().toISOString()
+  });
+  event.target.reset();
+  persistCatalog();
+  renderCatalog();
+  renderCatalogPicker();
+});
+document.getElementById("catalog-list").addEventListener("input", (event) => {
+  const card = event.target.closest("[data-id]");
+  const key = event.target.getAttribute("data-cat");
+  if (!card || !key) return;
+  const item = catalog.find((service) => service.id === card.getAttribute("data-id"));
+  if (!item) return;
+  if (key === "precio") {
+    item.precio = parseMoney(event.target.value);
+    const hint = card.querySelector("[data-split]");
+    if (hint) hint.textContent = marginLabel(item.precio);
+    renderCatalogPicker();
+  } else {
+    item[key] = event.target.value;
+  }
+  item.updatedAt = new Date().toISOString();
+  persistCatalog();
+});
+document.getElementById("catalog-list").addEventListener("focusout", (event) => {
+  if (!event.target.matches("[data-cat=precio]")) return;
+  const precio = parseMoney(event.target.value);
+  event.target.value = formatMiles(precio);
+  const card = event.target.closest("[data-id]");
+  if (!card) return;
+  const item = catalog.find((service) => service.id === card.getAttribute("data-id"));
+  if (!item) return;
+  item.precio = precio;
+  const hint = card.querySelector("[data-split]");
+  if (hint) hint.textContent = marginLabel(precio);
+  item.updatedAt = new Date().toISOString();
+  persistCatalog();
+  renderCatalogPicker();
+});
+document.getElementById("catalog-list").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-catalog-delete]");
+  if (!button) return;
+  const card = button.closest("[data-id]");
+  const item = catalog.find((service) => service.id === card.getAttribute("data-id"));
+  if (!item) return;
+  if (!window.confirm("¿Quitar “" + (item.nombre || "este servicio") + "” del catálogo? Las cotizaciones ya hechas no cambian.")) return;
+  catalog = catalog.filter((service) => service.id !== item.id);
+  persistCatalog();
+  renderCatalog();
+  renderCatalogPicker();
+});
+
+async function init() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null"); } catch (err) { saved = null; }
+  if (saved && saved.fechaHora === "Por definir" && !saved.horaServicio) saved.horaServicio = "por-definir";
+  try { history = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]"); } catch (err) { history = []; }
+  if (!Array.isArray(history)) history = [];
+
+  const useExample = new URLSearchParams(location.search).has("ejemplo");
+  let folderReady = false;
+  if (window.chstudio) {
+    document.getElementById("choose-drive").hidden = false;
+    document.getElementById("open-drive").hidden = false;
+    try {
+      const status = await window.chstudio.driveStatus();
+      if (status.google) {
+        folderReady = true;
+        const remote = await window.chstudio.readHistory();
+        history = mergeHistory(history, remote);
+        const saved = await persistHistory();
+        const who = status.email ? " de " + status.email : " de chstudiocali@gmail.com";
+        if (saved.ok) setStatus("Cotizaciones y clientes se guardan en el Drive" + who + ".", "ok");
+        else setStatus(saved.message || "No se pudo actualizar la hoja CRM.", "error");
+      } else {
+        setStatus("Pulsa Conectar Google e inicia sesión con chstudiocali@gmail.com. Esa cuenta es la dueña de la hoja CRM y de la carpeta.");
+      }
+    } catch (err) {
+      setStatus("No pude leer Google Drive. El historial sigue en este equipo.", "error");
+    }
+  } else {
+    setStatus("Esta lista queda en este navegador. Para guardarla en la hoja CRM y en Drive, abre la aplicación de escritorio.");
+  }
+
+  await loadCatalog(false);
+  const data = useExample ? example() : (saved && saved.cliente !== undefined ? saved : defaults());
+  if (!useExample) {
+    const match = history.find((item) => sameQuote(item.data, data));
+    if (match) currentId = match.id;
+    else rememberDraft(data);
+  }
+  applyData(data);
+  renderHistory();
+  window.chStudio = {
+    getHistory: () => history,
+    setHistory: (items) => { history = items; },
+    getCurrentId: () => currentId,
+    setCurrentId: (id) => { currentId = id; },
+    persistHistory,
+    applyData,
+    showView,
+    setStatus,
+    computeTotals,
+    formatCop,
+    formatFecha,
+    makeEntry,
+    snapshot,
+    readForm,
+    whatsappPhone,
+    openUrl
+  };
+  window.chStudioReady = { folderReady };
+  window.dispatchEvent(new CustomEvent("chstudio-ready", { detail: { folderReady } }));
+}
+
+init();

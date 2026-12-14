@@ -12,8 +12,26 @@
     <div class="brand-mark">
       <img src="assets/logo.png" alt="CH Studio">
     </div>
+    <div class="view-switch" role="tablist">
+      <button class="btn-ghost is-on" type="button" id="show-quote">Cotización</button>
+      <button class="btn-ghost" type="button" id="show-catalog">Catálogo</button>
+      <button class="btn-ghost" type="button" id="show-crm">Clientes</button>
+      <button class="btn-ghost" type="button" id="show-dash">Ingresos</button>
+    </div>
+    <div id="quote-view">
     <h1>Nueva cotización</h1>
     <p class="lede">Completa los campos y genera el PDF con el mismo formato de la plantilla. Lo que dejes vacío no sale en el documento.</p>
+    <section class="history" aria-label="Historial de cotizaciones">
+      <div class="history-head">
+        <h2>Historial</h2>
+        <div class="history-tools">
+          <button class="btn-ghost" type="button" id="open-drive" hidden>Abrir carpeta</button>
+          <button class="btn-ghost" type="button" id="choose-drive" hidden>Conectar Google</button>
+        </div>
+      </div>
+      <p class="note" id="history-status"></p>
+      <div class="history-list" id="history-list"></div>
+    </section>
     <div class="actions">
       <button class="btn-lime" type="button" id="example">Cargar ejemplo</button>
       <button class="btn-ghost" type="button" id="clear">Limpiar servicio</button>
@@ -22,16 +40,40 @@
     <form id="form">
       <fieldset>
         <legend>Cliente</legend>
+        <label class="field"><span>Cliente guardado</span>
+          <select id="cliente-pick" name="clienteId">
+            <option value="">Sin vincular</option>
+          </select>
+        </label>
+        <button class="add" type="button" id="cliente-create">Crear cliente con estos datos</button>
         <label class="field"><span>Cliente</span><input type="text" name="cliente" autocomplete="name"></label>
         <div class="row-2">
           <label class="field"><span>Teléfono</span><input type="tel" name="telefono" autocomplete="tel"></label>
           <label class="field"><span>Fecha</span><input type="date" name="fecha"></label>
         </div>
+        <label class="field"><span>Estado de la negociación</span>
+          <select name="estado">
+            <option>Borrador</option>
+            <option>Enviada</option>
+            <option>En negociación</option>
+            <option>Aprobada</option>
+            <option>Rechazada</option>
+          </select>
+        </label>
+        <p class="hint">El estado no sale en el PDF. El cliente solo ve el precio de la cotización.</p>
       </fieldset>
 
       <fieldset>
         <legend>Servicio</legend>
-        <label class="field"><span>Descripción del servicio</span><input type="text" name="descripcion" placeholder="Fotos de embarazo"></label>
+        <label class="field"><span>Servicio del catálogo</span>
+          <select id="catalog-pick">
+            <option value="">Seleccionar servicio</option>
+          </select>
+        </label>
+        <button class="add" type="button" id="add-service">Agregar a esta cotización</button>
+        <p class="list-label">Servicios de esta cotización <span class="hint">el texto y el precio se cambian solo para este cliente</span></p>
+        <div class="list" id="servicios"></div>
+        <label class="field"><span>Descripción del servicio <em class="hint">opcional</em></span><input type="text" name="descripcion" placeholder="Fotos de embarazo"></label>
         <div class="row-2">
           <label class="field"><span>Fecha del servicio</span><input type="date" name="fechaServicio"></label>
           <label class="field"><span>Hora</span>
@@ -97,9 +139,31 @@
 
       <fieldset>
         <legend>Inversión</legend>
+        <label class="check"><input type="checkbox" name="mostrarTotal"><span>Incluir valor total del paquete</span></label>
+        <p class="hint">Si lo dejas sin marcar, la cotización muestra el precio de cada servicio y no un total.</p>
         <div class="row-2">
           <label class="field"><span>Nombre del valor</span><input type="text" name="valorEtiqueta" value="Valor total del paquete"></label>
-          <label class="field"><span>Valor</span><input type="text" name="valor" placeholder="$260.000"></label>
+          <label class="field"><span>Valor <em class="hint" data-valor-hint>lo ve el cliente</em></span><input type="text" name="valor" placeholder="$260.000"></label>
+        </div>
+        <div id="margen" class="margen">
+          <div id="descuento-box">
+            <div class="margen-row"><span>Subtotal</span><strong data-sum="subtotal">$0</strong></div>
+            <div class="row-2">
+              <label class="field"><span>Descuento</span>
+                <select name="descuentoTipo">
+                  <option value="porcentaje">Porcentaje</option>
+                  <option value="pesos">Pesos</option>
+                </select>
+              </label>
+              <label class="field"><span>Cantidad</span><input type="text" name="descuento" inputmode="decimal" placeholder="10" autocomplete="off"></label>
+            </div>
+            <div class="margen-row"><span>Descuento aplicado</span><strong data-sum="descuento">$0</strong></div>
+          </div>
+          <div class="margen-row cliente"><span>Precio para el cliente</span><strong data-sum="cliente">—</strong></div>
+          <p class="hint margen-note" id="precio-falta" hidden>Escribe el precio de cada servicio para calcular el total, el descuento y el margen.</p>
+          <p class="hint margen-note" id="precio-note" hidden>El margen no se imprime. El descuento y el total salen en el PDF solo si incluyes el valor del paquete.</p>
+          <div class="margen-row"><span>Empresa 30%</span><strong data-sum="empresa">—</strong></div>
+          <div class="margen-row"><span>Fotógrafo 70%</span><strong data-sum="fotografo">—</strong></div>
         </div>
         <p class="list-label">Condiciones de pago</p>
         <div class="list" id="pagos"></div>
@@ -130,9 +194,79 @@
       </fieldset>
       <div class="actions actions-end">
         <button class="btn-primary" type="button" id="print">Generar PDF</button>
+        <button class="btn-whatsapp" type="button" id="whatsapp">Compartir por WhatsApp</button>
       </div>
     </form>
-    <p class="note">El PDF se abre con la ventana de impresión. Elige “Guardar como PDF” o “Microsoft Print to PDF” y deja los márgenes en ninguno.</p>
+    <p class="note">En la aplicación de escritorio el PDF se guarda en la carpeta de Drive de chstudiocali@gmail.com, y los clientes y las cotizaciones en la hoja CRM. En el navegador se abre la ventana de impresión: elige “Guardar como PDF” y deja los márgenes en ninguno.</p>
+    </div>
+    <div id="catalog-view" hidden>
+      <h1>Catálogo</h1>
+      <p class="lede">Aquí viven los servicios de la productora. Puedes cambiar el precio, agregar o quitar servicios. Las cotizaciones ya hechas conservan el texto y el precio con el que se crearon.</p>
+      <form id="catalog-form">
+        <label class="field"><span>Categoría</span><input type="text" name="categoria" list="categorias" placeholder="Servicios Individuales" required></label>
+        <datalist id="categorias"></datalist>
+        <label class="field"><span>Nombre del servicio</span><input type="text" name="nombre" placeholder="Sesión fotos 60 min" required></label>
+        <label class="field"><span>Descripción</span><textarea name="detalle" placeholder="Qué incluye este servicio" required></textarea></label>
+        <label class="field"><span>Precio (COP)</span><input type="text" name="precio" inputmode="numeric" placeholder="350000" autocomplete="off"></label>
+        <button class="btn-lime" type="submit">Agregar al catálogo</button>
+      </form>
+      <div id="catalog-list"></div>
+    </div>
+    <div id="crm-view" hidden>
+      <h1>Clientes</h1>
+      <p class="lede">Personas y marcas a las que ya cotizaste. El estado es de la negociación; el PDF sigue mostrando solo el precio que definiste.</p>
+      <div class="module-filters">
+        <label class="field"><span>Buscar</span><input type="search" id="crm-search" placeholder="Nombre, marca, teléfono o correo" autocomplete="off"></label>
+        <label class="field"><span>Estado</span>
+          <select id="crm-status">
+            <option value="">Todos</option>
+            <option>Borrador</option>
+            <option>Enviada</option>
+            <option>En negociación</option>
+            <option>Aprobada</option>
+            <option>Rechazada</option>
+          </select>
+        </label>
+      </div>
+      <div class="crm-layout">
+        <div id="crm-list"></div>
+        <section id="crm-detail" hidden></section>
+      </div>
+    </div>
+    <div id="dash-view" hidden>
+      <h1>Ingresos</h1>
+      <p class="lede">Proyección y cierres con el mismo cálculo de la cotización: el ingreso es el precio al cliente ya con descuento, y el margen de la empresa es el 30% de ese precio.</p>
+      <div class="module-filters">
+        <label class="field"><span>Periodo</span>
+          <select id="dash-period">
+            <option value="mes">Este mes</option>
+            <option value="anterior">Mes pasado</option>
+            <option value="ano">Este año</option>
+            <option value="todo">Todo</option>
+            <option value="rango">Rango</option>
+          </select>
+        </label>
+        <label class="field" id="dash-from-field" hidden><span>Desde</span><input type="date" id="dash-from"></label>
+        <label class="field" id="dash-to-field" hidden><span>Hasta</span><input type="date" id="dash-to"></label>
+        <label class="field"><span>Ver</span>
+          <select id="dash-scope">
+            <option value="todas">Todas</option>
+            <option value="aprobadas">Aprobadas</option>
+          </select>
+        </label>
+        <label class="field"><span>Desglose</span>
+          <select id="dash-group">
+            <option value="estado">Por estado</option>
+            <option value="servicio">Por servicio</option>
+          </select>
+        </label>
+      </div>
+      <div class="dash-cards" id="dash-cards"></div>
+      <h2 class="module-title">Ingresos y margen</h2>
+      <div id="dash-chart"></div>
+      <h2 class="module-title" id="dash-break-title">Por estado de negociación</h2>
+      <div id="dash-break"></div>
+    </div>
   </aside>
 
   <main class="stage">
@@ -141,5 +275,7 @@
 </div>
 
 <script src="app.js"></script>
+<script src="crm.js"></script>
+<script src="dashboard.js"></script>
 </body>
 </html>
