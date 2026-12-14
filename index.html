@@ -214,7 +214,7 @@
     </div>
     <div id="crm-view" hidden>
       <h1>Clientes</h1>
-      <p class="lede">Personas y marcas a las que ya cotizaste. El estado es de la negociación; el PDF sigue mostrando solo el precio que definiste.</p>
+      <p class="lede">Puedes editar la ficha, compartir los datos o borrar el cliente. Las cotizaciones siguen en el historial. El estado es de la negociación; el PDF muestra solo el precio que definiste.</p>
       <div class="module-filters">
         <label class="field"><span>Buscar</span><input type="search" id="crm-search" placeholder="Nombre, marca, teléfono o correo" autocomplete="off"></label>
         <label class="field"><span>Estado</span>
@@ -235,7 +235,16 @@
     </div>
     <div id="dash-view" hidden>
       <h1>Ingresos</h1>
-      <p class="lede">Proyección y cierres con el mismo cálculo de la cotización: el ingreso es el precio al cliente ya con descuento, y el margen de la empresa es el 30% de ese precio.</p>
+      <p class="lede">Solo entran las cotizaciones aprobadas. El ingreso es el precio al cliente ya con descuento, y el margen de la empresa es el 30% de ese precio. Si el dinero llegó por fuera, anótalo como ingreso manual.</p>
+      <form id="manual-income" class="manual-income">
+        <div class="module-filters">
+          <label class="field"><span>Concepto</span><input type="text" name="concepto" placeholder="Sesión por fuera" required autocomplete="off"></label>
+          <label class="field"><span>Valor</span><input type="text" name="valor" inputmode="numeric" placeholder="260000" required autocomplete="off"></label>
+          <label class="field"><span>Fecha</span><input type="date" name="fecha" required></label>
+          <button class="btn-lime" type="submit">Agregar ingreso</button>
+        </div>
+      </form>
+      <div id="manual-list"></div>
       <div class="module-filters">
         <label class="field"><span>Periodo</span>
           <select id="dash-period">
@@ -248,12 +257,6 @@
         </label>
         <label class="field" id="dash-from-field" hidden><span>Desde</span><input type="date" id="dash-from"></label>
         <label class="field" id="dash-to-field" hidden><span>Hasta</span><input type="date" id="dash-to"></label>
-        <label class="field"><span>Ver</span>
-          <select id="dash-scope">
-            <option value="todas">Todas</option>
-            <option value="aprobadas">Aprobadas</option>
-          </select>
-        </label>
         <label class="field"><span>Desglose</span>
           <select id="dash-group">
             <option value="estado">Por estado</option>

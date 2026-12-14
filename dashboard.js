@@ -1,5 +1,7 @@
 const MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const MANUAL_KEY = "chstudio-ingresos-manual-v1";
 let dashStarted = false;
+let manuals = [];
 
 function isoDate(date) {
   const z = (n) => String(n).padStart(2, "0");
@@ -35,6 +37,25 @@ function inRange(iso, from, to) {
 function periodQuotes() {
   const range = currentRange();
   return window.chStudio.getHistory().filter((entry) => inRange(window.chQuote.iso(entry), range.from, range.to));
+}
+
+function loadManuals() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(MANUAL_KEY) || "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item) => item && item.id && item.fecha && Number(item.valor) > 0);
+  } catch (err) {
+    return [];
+  }
+}
+
+function persistManuals() {
+  try { localStorage.setItem(MANUAL_KEY, JSON.stringify(manuals)); } catch (err) { /* ignore quota */ }
+}
+
+function periodManuals() {
+  const range = currentRange();
+  return manuals.filter((item) => inRange(String(item.fecha || "").slice(0, 10), range.from, range.to));
 }
 
 function sumField(quotes, key) {
@@ -80,40 +101,60 @@ function shares(entry) {
   });
 }
 
-function chartGroups(quotes) {
+function chartGroups(quotes, extra) {
+  const manualsInPeriod = extra || [];
   const range = currentRange();
-  const dates = quotes.map((entry) => window.chQuote.iso(entry)).filter(Boolean).sort();
+  const dates = [
+    ...quotes.map((entry) => window.chQuote.iso(entry)),
+    ...manualsInPeriod.map((item) => String(item.fecha || "").slice(0, 10))
+  ].filter(Boolean).sort();
   const from = range.from || dates[0] || "";
   const to = range.to || dates[dates.length - 1] || "";
   const severalMonths = from.slice(0, 7) !== to.slice(0, 7);
   if (severalMonths) {
     const map = new Map();
+    const bucket = (key) => {
+      if (!map.has(key)) map.set(key, { quotes: [], ingreso: 0 });
+      return map.get(key);
+    };
     quotes.forEach((entry) => {
       const iso = window.chQuote.iso(entry);
-      const key = iso ? iso.slice(0, 7) : "Sin fecha";
-      if (!map.has(key)) map.set(key, []);
-      map.get(key).push(entry);
+      bucket(iso ? iso.slice(0, 7) : "Sin fecha").quotes.push(entry);
+    });
+    manualsInPeriod.forEach((item) => {
+      const key = String(item.fecha || "").slice(0, 7) || "Sin fecha";
+      bucket(key).ingreso += Number(item.valor) || 0;
     });
     return {
       capped: false,
-      groups: [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([key, items]) => ({
+      groups: [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([key, group]) => ({
         label: key === "Sin fecha" ? key : monthName(key),
-        ingreso: sumField(items, "cliente"),
-        margen: sumField(items, "empresa"),
-        descuento: sumField(items, "descuento")
+        ingreso: sumField(group.quotes, "cliente") + group.ingreso,
+        margen: sumField(group.quotes, "empresa"),
+        descuento: sumField(group.quotes, "descuento"),
+        manual: false
       }))
     };
   }
-  const sorted = quotes.slice().sort((a, b) => window.chQuote.iso(b).localeCompare(window.chQuote.iso(a)) || String(b.savedAt).localeCompare(String(a.savedAt)));
-  return {
-    capped: sorted.length > 12,
-    groups: sorted.slice(0, 12).map((entry) => ({
+  const rows = [
+    ...quotes.map((entry) => ({
       label: entry.cliente || "Sin cliente",
       ingreso: sumField([entry], "cliente"),
       margen: sumField([entry], "empresa"),
-      descuento: sumField([entry], "descuento")
+      descuento: sumField([entry], "descuento"),
+      sort: window.chQuote.iso(entry) || entry.savedAt || "",
+      manual: false
+    })),
+    ...manualsInPeriod.map((item) => ({
+      label: item.concepto || "Ingreso manual",
+      ingreso: Number(item.valor) || 0,
+      margen: 0,
+      descuento: 0,
+      sort: item.fecha || "",
+      manual: true
     }))
-  };
+  ].sort((a, b) => String(b.sort).localeCompare(String(a.sort)));
+  return { capped: rows.length > 12, groups: rows.slice(0, 12) };
 }
 
 function chartSvg(groups) {
@@ -148,7 +189,8 @@ function chartSvg(groups) {
   return `<svg class="dash-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Ingresos contra margen de la empresa">${grid}${bars}</svg>`;
 }
 
-function breakdown(quotes) {
+function breakdown(quotes, extra) {
+  const manualsInPeriod = extra || [];
   const mode = document.getElementById("dash-group").value;
   if (mode === "servicio") {
     const map = new Map();
@@ -158,63 +200,80 @@ function breakdown(quotes) {
         map.set(share.nombre, prev + share.ingreso);
       });
     });
+    manualsInPeriod.forEach((item) => {
+      const name = String(item.concepto || "Ingreso manual").trim() || "Ingreso manual";
+      map.set(name, (map.get(name) || 0) + (Number(item.valor) || 0));
+    });
     return [...map.entries()]
       .map(([label, ingreso]) => ({ label, ingreso, status: "" }))
       .sort((a, b) => b.ingreso - a.ingreso);
   }
-  return window.chQuote.estados.map((estado) => {
+  const rows = window.chQuote.estados.map((estado) => {
     const items = quotes.filter((entry) => window.chQuote.state(entry) === estado);
     return { label: estado + " · " + items.length, ingreso: sumField(items, "cliente"), status: estado, count: items.length };
   }).filter((row) => row.count);
+  if (manualsInPeriod.length) {
+    const total = manualsInPeriod.reduce((sum, item) => sum + (Number(item.valor) || 0), 0);
+    const label = manualsInPeriod.length === 1 ? "Ingreso manual · 1" : "Ingreso manual · " + manualsInPeriod.length;
+    rows.push({ label, ingreso: total, status: "", count: manualsInPeriod.length });
+  }
+  return rows;
+}
+
+function renderManualList() {
+  const host = document.getElementById("manual-list");
+  if (!host || !window.chStudio) return;
+  const rows = periodManuals().slice().sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
+  host.innerHTML = rows.map((item) => `<div class="manual-row">
+    <div><strong>${esc(item.concepto)}</strong><span> · ${esc(formatFecha(item.fecha))}</span></div>
+    <strong>${esc(window.chStudio.formatCop(item.valor))}</strong>
+    <button class="btn-ghost" type="button" data-manual-delete="${esc(item.id)}">Quitar</button>
+  </div>`).join("");
 }
 
 function renderDash() {
   if (!window.chStudio || !window.chQuote) return;
   const quotes = periodQuotes();
-  const scope = document.getElementById("dash-scope").value;
-  const viewed = scope === "aprobadas" ? quotes.filter((entry) => window.chQuote.state(entry) === "Aprobada") : quotes;
-  const projected = quotes.filter((entry) => window.chQuote.state(entry) !== "Rechazada");
   const approved = quotes.filter((entry) => window.chQuote.state(entry) === "Aprobada");
   const rejected = quotes.filter((entry) => window.chQuote.state(entry) === "Rechazada");
-  const incomeProjected = sumField(projected, "cliente");
+  const manualsInPeriod = periodManuals();
+  const manualTotal = manualsInPeriod.reduce((sum, item) => sum + (Number(item.valor) || 0), 0);
   const incomeApproved = sumField(approved, "cliente");
-  const discountProjected = sumField(projected, "descuento");
-  const discountApproved = sumField(approved, "descuento");
-  const marginProjected = sumField(projected, "empresa");
-  const marginApproved = sumField(approved, "empresa");
-  const baseIncome = scope === "aprobadas" ? incomeApproved : incomeProjected;
-  const baseMargin = scope === "aprobadas" ? marginApproved : marginProjected;
+  const income = incomeApproved + manualTotal;
+  const discount = sumField(approved, "descuento");
+  const margin = sumField(approved, "empresa");
   const decided = approved.length + rejected.length;
   const cop = window.chStudio.formatCop;
 
+  renderManualList();
   document.getElementById("dash-cards").innerHTML = `
-    <article class="dash-card"><span>Ingresos proyectados</span><strong>${esc(cop(incomeProjected))}</strong><small>Aprobados ${esc(cop(incomeApproved))}</small><small>Descuentos ${esc(cop(discountProjected))} · aprobados ${esc(cop(discountApproved))}</small></article>
-    <article class="dash-card"><span>Margen empresa</span><strong>${esc(cop(marginProjected))}</strong><small>Aprobado ${esc(cop(marginApproved))}</small></article>
-    <article class="dash-card"><span>Margen</span><strong>${esc(formatPct(baseMargin, baseIncome))}</strong><small>${scope === "aprobadas" ? "Sobre lo aprobado" : "Sobre lo proyectado, sin rechazadas"}</small></article>
+    <article class="dash-card"><span>Ingresos</span><strong>${esc(cop(income))}</strong><small>Cotizaciones ${esc(cop(incomeApproved))}</small><small>Manuales ${esc(cop(manualTotal))}${discount ? " · descuentos " + esc(cop(discount)) : ""}</small></article>
+    <article class="dash-card"><span>Margen empresa</span><strong>${esc(cop(margin))}</strong><small>30% de las cotizaciones aprobadas</small></article>
+    <article class="dash-card"><span>Margen</span><strong>${esc(formatPct(margin, incomeApproved))}</strong><small>Sobre el precio aprobado, sin el ingreso manual</small></article>
     <article class="dash-card"><span>Tasa de cierre</span><strong>${esc(formatPct(approved.length, decided))}</strong><small>${esc((approved.length === 1 ? "1 aprobada" : approved.length + " aprobadas") + " · " + (rejected.length === 1 ? "1 rechazada" : rejected.length + " rechazadas"))}</small></article>`;
 
-  const chart = chartGroups(viewed);
+  const chart = chartGroups(approved, manualsInPeriod);
   const chartHost = document.getElementById("dash-chart");
   if (!chart.groups.length) {
-    chartHost.innerHTML = `<p class="history-empty">No hay cotizaciones en este periodo.</p>`;
+    chartHost.innerHTML = `<p class="history-empty">No hay ingresos aprobados ni manuales en este periodo.</p>`;
   } else {
-    const note = chart.capped ? `<p class="muted-line">El gráfico muestra las 12 cotizaciones más recientes. Las tarjetas incluyen todo el periodo.</p>` : "";
-    const scopeNote = scope === "aprobadas" ? "Solo cotizaciones aprobadas." : "Todas las cotizaciones del periodo.";
+    const note = chart.capped ? `<p class="muted-line">El gráfico muestra los 12 movimientos más recientes. Las tarjetas incluyen todo el periodo.</p>` : "";
     const list = chart.groups.map((group) => {
-      const discount = group.descuento ? `, descuento ${esc(cop(group.descuento))}` : "";
-      return `<li>${esc(group.label)}: ingresos ${esc(cop(group.ingreso))}, margen ${esc(cop(group.margen))}${discount}</li>`;
+      if (group.manual) return `<li>${esc(group.label)}: ingreso manual ${esc(cop(group.ingreso))}</li>`;
+      const discountLine = group.descuento ? `, descuento ${esc(cop(group.descuento))}` : "";
+      return `<li>${esc(group.label)}: ingresos ${esc(cop(group.ingreso))}, margen ${esc(cop(group.margen))}${discountLine}</li>`;
     }).join("");
     chartHost.innerHTML = `${chartSvg(chart.groups)}
       <div class="dash-legend"><span><i class="swatch-income"></i>Ingresos</span><span><i class="swatch-margin"></i>Margen empresa</span></div>
-      <p class="muted-line">${esc(scopeNote)}</p>
+      <p class="muted-line">Solo cotizaciones aprobadas. El ingreso manual suma al total y no al margen.</p>
       ${note}
       <ul class="dash-data">${list}</ul>`;
   }
 
-  const rows = breakdown(viewed);
+  const rows = breakdown(approved, manualsInPeriod);
   document.getElementById("dash-break-title").textContent = document.getElementById("dash-group").value === "servicio"
     ? "Por servicio"
-    : "Por estado de negociación";
+    : "Ingresos aprobados";
   const max = Math.max(...rows.map((row) => row.ingreso), 1);
   document.getElementById("dash-break").innerHTML = rows.length
     ? rows.map((row) => `<div class="break-row">
@@ -240,10 +299,43 @@ function toggleRange() {
 function bootDash() {
   if (dashStarted || !window.chStudio) return;
   dashStarted = true;
+  manuals = loadManuals();
+  const fecha = document.querySelector("#manual-income [name=fecha]");
+  if (fecha && !fecha.value) fecha.value = isoDate(new Date());
   toggleRange();
   renderDash();
   window.chDash = { refresh: renderDash };
-  ["dash-period", "dash-scope", "dash-group"].forEach((id) => {
+  document.getElementById("manual-income").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const data = new FormData(event.target);
+    const concepto = String(data.get("concepto") || "").trim();
+    const valor = parseMoney(data.get("valor"));
+    const fechaValue = String(data.get("fecha") || "");
+    if (!concepto || !valor || !fechaValue) {
+      window.chStudio.setStatus("Escribe el concepto, el valor y la fecha del ingreso.", "error");
+      return;
+    }
+    manuals.unshift({
+      id: crypto.randomUUID(),
+      concepto,
+      valor,
+      fecha: fechaValue,
+      createdAt: new Date().toISOString()
+    });
+    persistManuals();
+    event.target.reset();
+    document.querySelector("#manual-income [name=fecha]").value = isoDate(new Date());
+    renderDash();
+    window.chStudio.setStatus("Ingreso manual agregado.", "ok");
+  });
+  document.getElementById("manual-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-manual-delete]");
+    if (!button) return;
+    manuals = manuals.filter((item) => item.id !== button.getAttribute("data-manual-delete"));
+    persistManuals();
+    renderDash();
+  });
+  ["dash-period", "dash-group"].forEach((id) => {
     document.getElementById(id).addEventListener("change", () => {
       toggleRange();
       renderDash();

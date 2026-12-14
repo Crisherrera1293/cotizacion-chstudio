@@ -647,8 +647,24 @@
     gap: 8px;
     padding: 10px;
   }
-  .crm-actions { display: flex; flex-wrap: wrap; gap: 6px; grid-column: 1 / -1; }
-  .crm-actions .btn-ghost, .crm-actions .btn-whatsapp { padding: 8px 12px; }
+  .file-actions, .crm-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .crm-actions { grid-column: 1 / -1; }
+  .file-actions { margin: 0 0 12px; }
+  .manual-income { margin-bottom: 8px; }
+  .manual-income .btn-lime { align-self: end; }
+  .manual-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 8px;
+    align-items: center;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 13.5px;
+  }
+  .manual-row span { color: var(--muted); }
+  .file-actions .btn-ghost, .file-actions .btn-whatsapp,
+  .crm-actions .btn-ghost, .crm-actions .btn-whatsapp,
+  .manual-row .btn-ghost { padding: 8px 12px; }
   .dash-cards {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));

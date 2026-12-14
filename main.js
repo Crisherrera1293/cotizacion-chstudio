@@ -40,6 +40,7 @@ function plainEntry(item) {
     fileId: String(item.fileId || "").slice(0, 120),
     estado: negotiationState(item),
     clienteId: String(item.clienteId || (item.data && item.data.clienteId) || "").slice(0, 80),
+    clienteBorrado: Boolean(item.clienteBorrado || (item.data && item.data.clienteBorrado)),
     totales: plainTotals(item),
     data
   };

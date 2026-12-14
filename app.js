@@ -678,8 +678,10 @@ async function saveQuote() {
   entry.data = snapshot(data);
   entry.estado = ["Borrador", "Enviada", "En negociación", "Aprobada", "Rechazada"].includes(data.estado) ? data.estado : (entry.estado || "Borrador");
   entry.clienteId = String(data.clienteId || "");
+  if (entry.clienteId) entry.clienteBorrado = false;
   entry.data.estado = entry.estado;
   entry.data.clienteId = entry.clienteId;
+  if (entry.clienteBorrado) entry.data.clienteBorrado = true;
   history = [entry, ...history.filter((item) => item.id !== entry.id)];
 
   if (!window.chstudio) {

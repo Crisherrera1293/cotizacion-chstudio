@@ -5,6 +5,7 @@ let clients = [];
 let selectedClientId = "";
 let clientTimer = null;
 let crmStarted = false;
+let suppressClientLink = false;
 
 function digits(value) {
   return String(value || "").replace(/\D/g, "");
@@ -119,6 +120,7 @@ function migrateQuotes() {
       }
       return;
     }
+    if (entry.clienteBorrado || (entry.data && entry.data.clienteBorrado)) return;
     const nombre = String(entry.cliente || (entry.data && entry.data.cliente) || "").trim();
     const telefono = String((entry.data && entry.data.telefono) || "").trim();
     if (!nombre) return;
@@ -280,6 +282,10 @@ function renderCrm() {
       <label class="field"><span>Correo</span><input type="email" data-client-field="correo" value="${esc(client.correo || "")}"></label>
     </div>
     <label class="field"><span>Notas</span><textarea data-client-field="notas">${esc(client.notas || "")}</textarea></label>
+    <div class="file-actions">
+      <button class="btn-whatsapp" type="button" data-client-share>Compartir datos</button>
+      <button class="btn-ghost" type="button" data-client-delete>Borrar cliente</button>
+    </div>
     <p class="muted-line">${esc(clientQuotes(client.id).length === 1 ? "1 cotización vinculada" : clientQuotes(client.id).length + " cotizaciones vinculadas")} · ${esc(moneyLabel(clientQuotes(client.id)))}</p>
     <h2>Cotizaciones</h2>
     <div class="crm-quotes">${quoteHtml}</div>
@@ -302,6 +308,7 @@ function ensureOpenEntry() {
   }
   entry.estado = data.estado;
   entry.clienteId = String(data.clienteId || "");
+  if (entry.clienteId) entry.clienteBorrado = false;
   entry.cliente = String(data.cliente || "").trim();
   entry.descripcion = String(data.descripcion || "").trim();
   const totals = api.computeTotals(data);
@@ -310,6 +317,7 @@ function ensureOpenEntry() {
   entry.data = api.snapshot(data);
   entry.data.estado = entry.estado;
   entry.data.clienteId = entry.clienteId;
+  if (entry.clienteBorrado) entry.data.clienteBorrado = true;
   api.setHistory(history);
   return entry;
 }
@@ -395,6 +403,84 @@ async function duplicateQuote(id) {
   api.setStatus("Cotización duplicada como borrador.", "ok");
 }
 
+function clientShareText(client) {
+  const lines = [client.nombre || "Cliente"];
+  if (client.marca) lines.push("Marca: " + client.marca);
+  if (client.telefono) lines.push("Teléfono: " + client.telefono);
+  if (client.correo) lines.push("Correo: " + client.correo);
+  if (client.notas) lines.push("Notas: " + client.notas);
+  const quotes = clientQuotes(client.id);
+  if (quotes.length) {
+    lines.push("", "Cotizaciones:");
+    quotes.forEach((entry) => {
+      const totals = window.chQuote.totals(entry);
+      const price = totals.known ? window.chStudio.formatCop(totals.cliente) : (entry.valor || "Sin precio");
+      const when = formatFecha(quoteIso(entry));
+      lines.push("• " + [entry.descripcion || "Sin descripción", when, price, quoteState(entry)].filter(Boolean).join(" · "));
+    });
+  }
+  return lines.join("\n");
+}
+
+async function shareClient(id) {
+  const client = clients.find((item) => item.id === id);
+  if (!client) return;
+  const api = window.chStudio;
+  const text = clientShareText(client);
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: client.nombre || "Cliente", text });
+      api.setStatus("Datos de " + (client.nombre || "el cliente") + " listos para compartir.", "ok");
+      return;
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    }
+  }
+  const opened = await api.openUrl("https://wa.me/?text=" + encodeURIComponent(text));
+  api.setStatus(
+    opened.ok ? "WhatsApp se abrió con los datos del cliente." : (opened.message || "No se pudo compartir."),
+    opened.ok ? "ok" : "error"
+  );
+}
+
+async function deleteClient(id) {
+  const client = clients.find((item) => item.id === id);
+  if (!client) return;
+  const quotes = clientQuotes(id);
+  const extra = quotes.length
+    ? " Las cotizaciones siguen en el historial y no vuelven a crear este cliente."
+    : "";
+  if (!window.confirm("¿Borrar a " + client.nombre + "?" + extra)) return;
+  const api = window.chStudio;
+  const history = api.getHistory();
+  let changed = false;
+  history.forEach((entry) => {
+    if (quoteClientId(entry) !== id) return;
+    entry.clienteId = "";
+    entry.clienteBorrado = true;
+    if (entry.data) {
+      entry.data.clienteId = "";
+      entry.data.clienteBorrado = true;
+    }
+    changed = true;
+  });
+  if (changed) {
+    api.setHistory(history);
+    await api.persistHistory();
+  }
+  clients = clients.filter((item) => item.id !== id);
+  if (selectedClientId === id) selectedClientId = "";
+  suppressClientLink = true;
+  renderPicker();
+  const pick = document.getElementById("cliente-pick");
+  if (pick && pick.value === id) pick.value = "";
+  suppressClientLink = false;
+  await persistClients();
+  renderCrm();
+  try { if (window.chDash) window.chDash.refresh(); } catch (err) { /* el tablero se actualiza al abrirlo */ }
+  api.setStatus(client.nombre + " salió de Clientes. Las cotizaciones siguen en el historial.", "ok");
+}
+
 async function followWhatsApp(id) {
   const api = window.chStudio;
   const entry = api.getHistory().find((item) => item.id === id);
@@ -459,7 +545,10 @@ async function bootCrm(event) {
   };
 }
 
-document.getElementById("cliente-pick").addEventListener("change", () => { linkSelected(); });
+document.getElementById("cliente-pick").addEventListener("change", () => {
+  if (suppressClientLink) return;
+  linkSelected();
+});
 document.getElementById("cliente-create").addEventListener("click", () => { createFromQuote(); });
 document.querySelector("[name=estado]").addEventListener("change", async () => {
   const entry = ensureOpenEntry();
@@ -503,9 +592,13 @@ document.getElementById("crm-detail").addEventListener("click", async (event) =>
   const open = event.target.closest("[data-crm-open]");
   const copy = event.target.closest("[data-crm-copy]");
   const wa = event.target.closest("[data-crm-wa]");
+  const share = event.target.closest("[data-client-share]");
+  const remove = event.target.closest("[data-client-delete]");
   if (open) openQuote(open.getAttribute("data-quote"));
   if (copy) await duplicateQuote(copy.getAttribute("data-quote"));
   if (wa) await followWhatsApp(wa.getAttribute("data-quote"));
+  if (share && selectedClientId) await shareClient(selectedClientId);
+  if (remove && selectedClientId) await deleteClient(selectedClientId);
 });
 
 if (window.chStudioReady) bootCrm();
