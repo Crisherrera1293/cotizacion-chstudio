@@ -1,5 +1,7 @@
-const { app, BrowserWindow, screen, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, screen, ipcMain, shell, clipboard } = require("electron");
+const fs = require("fs");
 const path = require("path");
+const { spawn } = require("child_process");
 const google = require("./google");
 
 app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
@@ -169,6 +171,55 @@ ipcMain.handle("save-pdf", async (event, payload) => {
   } catch (err) {
     console.error(err);
     return { ok: false, message: "No se pudo guardar el PDF. " + (err && err.message ? err.message : "") };
+  }
+});
+
+function shareFileOnWindows(filePath) {
+  const script = [
+    "$path = $env:CHSTUDIO_SHARE_FILE",
+    "$shellApp = New-Object -ComObject Shell.Application",
+    "$dir = [System.IO.Path]::GetDirectoryName($path)",
+    "$leaf = [System.IO.Path]::GetFileName($path)",
+    "$item = $shellApp.NameSpace($dir).ParseName($leaf)",
+    "if (-not $item) { exit 2 }",
+    "$want = [string][char]67 + 'ompartir'",
+    "$count = $item.Verbs().Count",
+    "for ($i = 0; $i -lt $count; $i++) {",
+    "  $candidate = $item.Verbs().Item($i)",
+    "  $label = (($candidate.Name -replace '&', '')).Trim()",
+    "  if ($label -eq $want -or $label -eq 'Share') { $candidate.DoIt(); exit 0 }",
+    "}",
+    "exit 3"
+  ].join("; ");
+  return new Promise((resolve) => {
+    const child = spawn("powershell.exe", ["-NoProfile", "-STA", "-Command", script], {
+      env: Object.assign({}, process.env, { CHSTUDIO_SHARE_FILE: filePath }),
+      windowsHide: true
+    });
+    child.on("error", () => resolve(false));
+    child.on("exit", (code) => resolve(code === 0));
+  });
+}
+
+ipcMain.handle("share-pdf", async (event, payload) => {
+  try {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const pdf = await win.webContents.printToPDF({
+      printBackground: true,
+      preferCSSPageSize: true,
+      displayHeaderFooter: false,
+      margins: { marginType: "none" }
+    });
+    const fileName = safePdfName(payload && payload.fileName) || "Cotización CH Studio.pdf";
+    const dest = path.join(app.getPath("temp"), Date.now() + " " + fileName);
+    await fs.promises.writeFile(dest, pdf);
+    if (payload && payload.text) clipboard.writeText(String(payload.text));
+    const opened = await shareFileOnWindows(dest);
+    if (!opened) return { ok: false, message: "No se pudo abrir la ventana para compartir el PDF." };
+    return { ok: true };
+  } catch (err) {
+    console.error(err);
+    return { ok: false, message: "No se pudo preparar el PDF para WhatsApp." };
   }
 });
 

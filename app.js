@@ -798,23 +798,210 @@ async function openUrl(url) {
   return { ok: true };
 }
 
+function loadHtml2Canvas() {
+  if (window.html2canvas) return Promise.resolve(window.html2canvas);
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "html2canvas.min.js";
+    script.onload = () => resolve(window.html2canvas);
+    script.onerror = () => reject(new Error("No se pudo preparar la imagen del PDF."));
+    document.head.appendChild(script);
+  });
+}
+
+function dataUrlToBytes(dataUrl) {
+  const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function concatBytes(parts) {
+  const size = parts.reduce((sum, part) => sum + part.length, 0);
+  const out = new Uint8Array(size);
+  let offset = 0;
+  parts.forEach((part) => {
+    out.set(part, offset);
+    offset += part.length;
+  });
+  return out;
+}
+
+function buildPdf(pages) {
+  const enc = new TextEncoder();
+  const chunks = [];
+  const offsets = [];
+  let length = 0;
+  function append(bytes) {
+    chunks.push(bytes);
+    length += bytes.length;
+  }
+  function appendText(value) { append(enc.encode(value)); }
+  function startObject(number) {
+    offsets[number] = length;
+    appendText(number + " 0 obj\n");
+  }
+  function endObject() { appendText("endobj\n"); }
+
+  appendText("%PDF-1.4\n");
+  startObject(1);
+  appendText("<< /Type /Catalog /Pages 2 0 R >>\n");
+  endObject();
+  const kids = pages.map((_, index) => (3 + index * 3) + " 0 R").join(" ");
+  startObject(2);
+  appendText("<< /Type /Pages /Kids [" + kids + "] /Count " + pages.length + " >>\n");
+  endObject();
+  pages.forEach((page, index) => {
+    const pageObj = 3 + index * 3;
+    const contentObj = pageObj + 1;
+    const imageObj = pageObj + 2;
+    const content = "q 595.28 0 0 841.89 0 0 cm /Im0 Do Q\n";
+    startObject(pageObj);
+    appendText("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Contents " + contentObj + " 0 R /Resources << /XObject << /Im0 " + imageObj + " 0 R >> >> >>\n");
+    endObject();
+    startObject(contentObj);
+    appendText("<< /Length " + content.length + " >>\nstream\n" + content + "endstream\n");
+    endObject();
+    startObject(imageObj);
+    appendText("<< /Type /XObject /Subtype /Image /Width " + page.width + " /Height " + page.height + " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length " + page.bytes.length + " >>\nstream\n");
+    append(page.bytes);
+    appendText("\nendstream\n");
+    endObject();
+  });
+  const xrefAt = length;
+  const total = 2 + pages.length * 3;
+  appendText("xref\n0 " + (total + 1) + "\n");
+  appendText("0000000000 65535 f \n");
+  for (let number = 1; number <= total; number += 1) {
+    appendText(String(offsets[number]).padStart(10, "0") + " 00000 n \n");
+  }
+  appendText("trailer\n<< /Size " + (total + 1) + " /Root 1 0 R >>\nstartxref\n" + xrefAt + "\n%%EOF");
+  return concatBytes(chunks);
+}
+
+function canvasToPdf(canvas) {
+  const pageHeight = Math.max(1, Math.round(canvas.width * 297 / 210));
+  const pages = [];
+  for (let y = 0; y < canvas.height; y += pageHeight) {
+    const sliceH = Math.min(pageHeight, canvas.height - y);
+    const slice = document.createElement("canvas");
+    slice.width = canvas.width;
+    slice.height = pageHeight;
+    const ctx = slice.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, slice.width, slice.height);
+    ctx.drawImage(canvas, 0, y, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
+    pages.push({
+      bytes: dataUrlToBytes(slice.toDataURL("image/jpeg", 0.92)),
+      width: slice.width,
+      height: slice.height
+    });
+  }
+  return new Blob([buildPdf(pages)], { type: "application/pdf" });
+}
+
+async function renderSheetPdf() {
+  const html2canvas = await loadHtml2Canvas();
+  const sheet = document.getElementById("sheet");
+  const host = document.createElement("div");
+  host.className = "share-host";
+  host.setAttribute("aria-hidden", "true");
+  const clone = sheet.cloneNode(true);
+  host.appendChild(clone);
+  document.documentElement.classList.add("is-capture");
+  document.body.appendChild(host);
+  try {
+    const canvas = await html2canvas(clone, {
+      scale: 2,
+      backgroundColor: "#ffffff",
+      useCORS: true,
+      width: 794,
+      windowWidth: 794
+    });
+    return canvasToPdf(canvas);
+  } finally {
+    host.remove();
+    document.documentElement.classList.remove("is-capture");
+  }
+}
+
+function downloadBlob(blob, fileName) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+async function shareFileWithText(file, text) {
+  const withText = { files: [file], title: "Cotización CH Studio", text };
+  if (navigator.canShare && navigator.canShare(withText)) {
+    await navigator.share(withText);
+    return "text";
+  }
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.clipboard.writeText(text); } catch (err) { /* el PDF igual se comparte */ }
+    await navigator.share({ files: [file], title: "Cotización CH Studio" });
+    return "file";
+  }
+  return "";
+}
+
 async function shareWhatsApp() {
   render();
   const data = readForm();
-  const phone = whatsappPhone(data.telefono);
-  const text = encodeURIComponent(whatsappMessage(data));
-  const url = phone ? "https://wa.me/" + phone + "?text=" + text : "https://wa.me/?text=" + text;
-  const opened = await openUrl(url);
-  if (!opened.ok) {
-    setStatus(opened.message || "No se pudo abrir WhatsApp.", "error");
-    return;
+  const text = whatsappMessage(data);
+  const fileName = pdfFileName(data);
+  const button = document.getElementById("whatsapp");
+  button.disabled = true;
+  setStatus("Preparando el PDF para WhatsApp...");
+  try {
+    if (window.chstudio && window.chstudio.sharePdf) {
+      const result = await window.chstudio.sharePdf({ fileName, text });
+      setStatus(
+        result.ok
+          ? "Elige WhatsApp para enviar el PDF. El mensaje quedó copiado: pégalo como comentario del archivo."
+          : (result.message || "No se pudo compartir el PDF."),
+        result.ok ? "ok" : "error"
+      );
+      return;
+    }
+    const blob = await renderSheetPdf();
+    const file = new File([blob], fileName, { type: "application/pdf" });
+    const shared = await shareFileWithText(file, text);
+    if (shared === "text") {
+      setStatus("Elige WhatsApp para enviar el PDF con el mensaje.", "ok");
+      return;
+    }
+    if (shared === "file") {
+      setStatus("Elige WhatsApp para enviar el PDF. El mensaje quedó copiado para pegarlo.", "ok");
+      return;
+    }
+    downloadBlob(blob, fileName);
+    const phone = whatsappPhone(data.telefono);
+    const url = phone
+      ? "https://wa.me/" + phone + "?text=" + encodeURIComponent(text)
+      : "https://wa.me/?text=" + encodeURIComponent(text);
+    const opened = await openUrl(url);
+    setStatus(
+      opened.ok
+        ? "Descargué el PDF y abrí WhatsApp. Adjunta el archivo al mensaje."
+        : (opened.message || "Descargué el PDF, pero no se pudo abrir WhatsApp."),
+      opened.ok ? "ok" : "error"
+    );
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      setStatus("No se envió la cotización.");
+      return;
+    }
+    setStatus("No se pudo compartir el PDF. " + (err && err.message ? err.message : ""), "error");
+  } finally {
+    button.disabled = false;
   }
-  setStatus(
-    phone
-      ? "WhatsApp se abrió con el chat del cliente y la cotización lista para enviar."
-      : "WhatsApp se abrió para que elijas el chat. Agrega el teléfono del cliente si quieres abrir su conversación directo.",
-    "ok"
-  );
 }
 
 document.getElementById("whatsapp").addEventListener("click", () => {

@@ -688,7 +688,36 @@
     .dash-cards, .break-row, .crm-quote { grid-template-columns: 1fr; }
   }
 
+  html.is-capture .share-host {
+    position: fixed;
+    left: -4000px;
+    top: 0;
+    width: 794px;
+    pointer-events: none;
+    background: #fff;
+  }
+  html.is-capture .share-host .sheet {
+    width: 794px;
+    min-width: 794px;
+    max-width: none;
+    min-height: 1123px;
+    margin: 0;
+    box-shadow: none;
+  }
+  html.is-capture .share-host .sheet-main { padding: 13mm 16mm 4mm 18.5mm; }
+  html.is-capture .share-host .foot { height: 43.6mm; }
+  html.is-capture .share-host .foot-mark {
+    height: 100%;
+    max-width: none;
+    object-fit: fill;
+  }
+  html.is-capture .share-host .foot-contact {
+    max-width: 128mm;
+    padding: 6.2mm 8mm 4mm 16mm;
+  }
+
   @media print {
+    .share-host { display: none !important; }
     body { background: #fff; }
     .panel { display: none !important; }
     .app { display: block; }

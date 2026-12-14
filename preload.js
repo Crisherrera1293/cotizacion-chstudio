@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld("chstudio", {
   readClients: () => ipcRenderer.invoke("read-clients"),
   writeClients: (items) => ipcRenderer.invoke("write-clients", items),
   savePdf: (payload) => ipcRenderer.invoke("save-pdf", payload),
+  sharePdf: (payload) => ipcRenderer.invoke("share-pdf", payload),
   openPdf: (fileName) => ipcRenderer.invoke("open-pdf", fileName),
   deletePdf: (fileName) => ipcRenderer.invoke("delete-pdf", fileName),
   openExternal: (url) => ipcRenderer.invoke("open-external", url)
